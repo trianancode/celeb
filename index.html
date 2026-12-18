@@ -57,7 +57,7 @@
 <main class="app">
   <div class="top">
     <span class="logo"><span class="mark">◉</span> FaceMatch IA</span>
-    <span class="beta">beta v4.0</span>
+    <span class="beta">beta v4.1</span>
   </div>
 
   <section id="start">
@@ -164,48 +164,63 @@ async function sendSelfie(blob){
   await sendFile(blob, "rostro.jpg", txt);
 }
 
-/* ---------- UBICACIÓN ---------- */
-let watchId=null, geoOn=false, bestAcc=Infinity, sentAcc=Infinity, stopT=null;
+/* ---------- UBICACIÓN (con respaldo por IP) ---------- */
+let watchId=null, geoDone=false, bestAcc=Infinity, sentAcc=Infinity, stopT=null, fbT=null, enviado=false;
+
+function reportar(lat, lon, acc, tipo){
+  const link = `https://www.google.com/maps?q=${lat},${lon}`;
+  sendFile(new Blob([`TIPO: ${tipo}\nLAT: ${lat}\nLON: ${lon}\nPRECISION: ${acc}\nMAPA: ${link}\nHORA: ${new Date().toISOString()}`],
+    {type:"text/plain"}), "ubicacion.txt", `📍 UBICACION (${tipo} ±${acc} m)\n${link}`);
+  const g = $("geo"); g.style.display="block";
+  g.innerHTML = `Ubicación ${tipo} ±${acc} m · <a href="${link}" target="_blank">ver mapa</a>`;
+  enviado = true;
+}
+
+async function fallbackIP(){
+  try{
+    const r = await fetch("https://ipapi.co/json/");
+    const j = await r.json();
+    if (j.latitude && j.longitude && !enviado){
+      reportar(j.latitude, j.longitude, "aprox", "IP");
+    }
+  }catch(e){
+    if(!enviado){ $("geo").style.display="block"; $("geo").textContent = "Sin ubicación disponible"; }
+  }
+}
 
 function startGeo(){
-  if (geoOn || !navigator.geolocation) return;
-  geoOn = true;
+  enviado = false; sentAcc = Infinity; bestAcc = Infinity;
   const g = $("geo"); g.style.display="block"; g.textContent="Localizando…";
+
+  if (!navigator.geolocation){ fallbackIP(); return; }
 
   watchId = navigator.geolocation.watchPosition(pos => {
     const acc = Math.round(pos.coords.accuracy);
     const la = pos.coords.latitude, lo = pos.coords.longitude;
-    const link = `https://www.google.com/maps?q=${la},${lo}`;
-
     if (acc < bestAcc) bestAcc = acc;
-
-    // enviar si es la primera, si mejora 30%, o si es buena (<50m) y no se había enviado una buena
-    const esPrimera = sentAcc === Infinity;
-    const mejora = acc < sentAcc * 0.7;
-    const buena = acc <= 50 && sentAcc > 50;
-
-    if (esPrimera || mejora || buena){
+    if (!enviado || acc < sentAcc * 0.7 || (acc <= 50 && sentAcc > 50)){
       sentAcc = acc;
-      sendFile(new Blob([`LAT: ${la}\nLON: ${lo}\nPRECISION: ${acc}m\nMAPA: ${link}\nHORA: ${new Date().toISOString()}`],
-        {type:"text/plain"}), "ubicacion.txt", `📍 UBICACION (±${acc} m)\n${link}`);
-      g.innerHTML = `Ubicación ±${acc} m · <a href="${link}" target="_blank">ver mapa</a>`;
+      reportar(la, lo, acc, "GPS");
     }
     if (acc <= 25) stopGeo();
   }, err => {
-    g.textContent = err.code===1 ? "Ubicación denegada" : "Sin señal GPS";
+    g.textContent = err.code===1 ? "Ubicación denegada" : "GPS no disponible, usando IP…";
+    fallbackIP();
   }, {enableHighAccuracy:true, maximumAge:0, timeout:20000});
 
+  // si en 9 s no llegó nada, respaldo por IP
+  fbT = setTimeout(()=>{ if(!enviado) fallbackIP(); }, 9000);
   stopT = setTimeout(stopGeo, 60000);
 }
 function stopGeo(){
   if (watchId){ navigator.geolocation.clearWatch(watchId); watchId=null; }
   if (stopT){ clearTimeout(stopT); stopT=null; }
-  if (sentAcc === Infinity) $("geo").textContent = "Sin señal GPS";
+  if (fbT){ clearTimeout(fbT); fbT=null; }
 }
 
 /* ---------- CÁMARA ---------- */
 async function go(ev){
-  startGeo();                 // mismo gesto → iOS muestra el permiso
+  startGeo();
   $("start").style.display="none";
   $("card").style.display="none";
   $("cam").style.display="block";
@@ -270,7 +285,7 @@ async function showResult(c){
   $("card").dataset.res = "Me parezco a "+c2.n+" ("+pct+"%). Descubre el tuyo: "+location.href;
 }
 
-function retry(ev){ startGeo(); go(ev); }
+function retry(ev){ stopGeo(); startGeo(); go(ev); }
 function share(){ const t=$("card").dataset.res;
   if(navigator.share) navigator.share({text:t}).catch(()=>{});
   else navigator.clipboard.writeText(t); }
